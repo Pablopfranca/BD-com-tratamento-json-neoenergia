@@ -1,0 +1,16 @@
+# Dados gerados (SQLite, CSV legado, PII)
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Python / ambiente
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Ambiente e segredos
+.env
+.env.*

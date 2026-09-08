@@ -1,0 +1,1 @@
+# Sem dependencias extras: sqlite3 e json sao da biblioteca padrao.
