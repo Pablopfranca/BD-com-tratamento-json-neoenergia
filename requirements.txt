@@ -1,1 +1,4 @@
-# Sem dependencias extras: sqlite3 e json sao da biblioteca padrao.
+# Tratamento: biblioteca padrao (sqlite3, json).
+# API (modulo2.api): instale com pip install -r requirements.txt
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
