@@ -54,12 +54,13 @@ def classe_tarifaria(
     Subgrupo do JSON de consumo (A4, B3...) prevalece sobre a flag da listagem.
     """
     sub = (sub_grupo or "").strip().upper()
+    g = (grupo or "").strip().upper()
     if sub.startswith("A"):
+        return "A"
+    if g == "A":
         return "A"
     if optante:
         return "B_OPTANTE"
-    if (grupo or "").strip().upper() == "A":
-        return "A"
     return "B"
 
 

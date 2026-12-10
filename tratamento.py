@@ -22,13 +22,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
-from . import db, parsers
+from . import conciliacao, db, parsers, pdf_loader, qualidade_demanda
 
 logger = logging.getLogger(__name__)
 
 _MODULO2_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _MODULO2_DIR.parent
 _DEFAULT_ENTRADA = _REPO_ROOT / "modulo1" / "data" / "output"
+_DEFAULT_ENTRADA_PDF = pdf_loader.DEFAULT_ENTRADA_PDF
 _DEFAULT_BANCO = _MODULO2_DIR / "data" / "neoenergia.sqlite"
 
 _LISTAGEM = ("ucs_payload_bruto.json", "listagem_ucs.json")
@@ -142,11 +143,24 @@ def carregar_listagem(con: sqlite3.Connection, entrada: Path) -> tuple[int, int]
 
     con.executemany(
         """
-        INSERT OR REPLACE INTO conta_coletiva (
+        INSERT INTO conta_coletiva (
             codigo_uc, codigo_uc_aneel, nome_cliente, instalacao, contrato,
             dt_inicio, dt_fim, medidor,
             end_logradouro, end_bairro, end_municipio, end_cep, end_uf
         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(codigo_uc) DO UPDATE SET
+            codigo_uc_aneel = excluded.codigo_uc_aneel,
+            nome_cliente = excluded.nome_cliente,
+            instalacao = excluded.instalacao,
+            contrato = excluded.contrato,
+            dt_inicio = excluded.dt_inicio,
+            dt_fim = excluded.dt_fim,
+            medidor = excluded.medidor,
+            end_logradouro = excluded.end_logradouro,
+            end_bairro = excluded.end_bairro,
+            end_municipio = excluded.end_municipio,
+            end_cep = excluded.end_cep,
+            end_uf = excluded.end_uf
         """,
         coletivas,
     )
@@ -161,7 +175,7 @@ def carregar_listagem(con: sqlite3.Connection, entrada: Path) -> tuple[int, int]
             conhecidas.add(ref)
     con.executemany(
         """
-        INSERT OR REPLACE INTO uc (
+        INSERT INTO uc (
             codigo_uc, codigo_uc_aneel, nome_cliente, instalacao, contrato,
             dt_inicio, dt_fim, medidor,
             end_logradouro, end_bairro, end_municipio, end_cep, end_uf,
@@ -170,6 +184,33 @@ def carregar_listagem(con: sqlite3.Connection, entrada: Path) -> tuple[int, int]
             end_entrega_logradouro, end_entrega_bairro, end_entrega_municipio,
             end_entrega_cep, end_entrega_uf
         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(codigo_uc) DO UPDATE SET
+            codigo_uc_aneel = excluded.codigo_uc_aneel,
+            nome_cliente = excluded.nome_cliente,
+            instalacao = excluded.instalacao,
+            contrato = excluded.contrato,
+            dt_inicio = excluded.dt_inicio,
+            dt_fim = excluded.dt_fim,
+            medidor = excluded.medidor,
+            end_logradouro = excluded.end_logradouro,
+            end_bairro = excluded.end_bairro,
+            end_municipio = excluded.end_municipio,
+            end_cep = excluded.end_cep,
+            end_uf = excluded.end_uf,
+            status = excluded.status,
+            grupo_tensao = excluded.grupo_tensao,
+            b_optante = excluded.b_optante,
+            classe_tarifaria = excluded.classe_tarifaria,
+            historico_via_grupo_a = excluded.historico_via_grupo_a,
+            uc_coletiva = excluded.uc_coletiva,
+            is_grupo = excluded.is_grupo,
+            nome_grupo = excluded.nome_grupo,
+            ind_mais_ucs = excluded.ind_mais_ucs,
+            end_entrega_logradouro = excluded.end_entrega_logradouro,
+            end_entrega_bairro = excluded.end_entrega_bairro,
+            end_entrega_municipio = excluded.end_entrega_municipio,
+            end_entrega_cep = excluded.end_entrega_cep,
+            end_entrega_uf = excluded.end_entrega_uf
         """,
         unidades,
     )
@@ -659,8 +700,10 @@ def processar(
     banco: Path | str = _DEFAULT_BANCO,
     *,
     rebuild: bool = True,
+    entrada_pdf: Path | str | None = _DEFAULT_ENTRADA_PDF,
 ) -> dict[str, Any]:
     entrada_path = Path(entrada)
+    entrada_pdf_path = Path(entrada_pdf) if entrada_pdf else None
     banco_path = Path(banco)
     inicio = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
@@ -677,7 +720,16 @@ def processar(
         n_fat = carregar_faturas(con, entrada_path)
         n_b = carregar_consumo_b(con, entrada_path)
         n_a = carregar_consumo_a(con, entrada_path)
+        n_suspeita = qualidade_demanda.atualizar_demanda_suspeita(con)
         atualizar_classe_tarifaria(con)
+
+        # Modulo 1B: o PDF entra depois da listagem, porque a ligacao com a UC
+        # usa uc.instalacao. A conciliacao exige as duas origens ja carregadas.
+        resumo_pdf = {"instalacoes": 0, "meses": 0, "faturas": 0, "sem_uc": 0}
+        resumo_conc: dict[str, int] = {}
+        if entrada_pdf_path:
+            resumo_pdf = pdf_loader.carregar_consumo_pdf(con, entrada_pdf_path)
+            resumo_conc = conciliacao.conciliar(con)
         fim = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
         con.execute(
             """
@@ -702,6 +754,13 @@ def processar(
         "n_fatura": n_fat,
         "n_consumo_b": n_b,
         "n_consumo_a": n_a,
+        "n_demanda_suspeita": n_suspeita,
+        "n_pdf_instalacoes": resumo_pdf["instalacoes"],
+        "n_pdf_meses": resumo_pdf["meses"],
+        "n_pdf_faturas": resumo_pdf["faturas"],
+        "n_pdf_sem_uc": resumo_pdf["sem_uc"],
+        "n_divergencias_criticas": resumo_conc.get("critica", 0),
+        "n_divergencias_alerta": resumo_conc.get("alerta", 0),
     }
     logger.info("Banco em %s", resumo["banco"])
     return resumo
@@ -717,6 +776,17 @@ def main() -> int:
         description="Modulo 2 — trata JSON do Modulo 1 e grava SQLite."
     )
     parser.add_argument("--entrada", type=Path, default=_DEFAULT_ENTRADA)
+    parser.add_argument(
+        "--entrada-pdf",
+        type=Path,
+        default=_DEFAULT_ENTRADA_PDF,
+        help="JSON de faturas do Modulo 1B.",
+    )
+    parser.add_argument(
+        "--sem-pdf",
+        action="store_true",
+        help="Ignora o Modulo 1B (nao carrega PDF nem concilia).",
+    )
     parser.add_argument("--banco", type=Path, default=_DEFAULT_BANCO)
     parser.add_argument(
         "--append",
@@ -727,13 +797,18 @@ def main() -> int:
     if not args.entrada.exists():
         print(f"Pasta de entrada nao encontrada: {args.entrada}", file=sys.stderr)
         return 1
-    resumo = processar(args.entrada, args.banco, rebuild=not args.append)
+    resumo = processar(
+        args.entrada,
+        args.banco,
+        rebuild=not args.append,
+        entrada_pdf=None if args.sem_pdf else args.entrada_pdf,
+    )
     print()
     print("Carga concluida.")
     for chave, valor in resumo.items():
         print(f"  {chave}: {valor}")
     print()
-    print("Visoes para o Modulo 3: v_uc, v_consumo_mensal, v_fatura")
+    print("Visoes para o Modulo 3: v_uc, v_consumo_mensal, v_consumo_a_efetivo, v_fatura")
     return 0
 
 

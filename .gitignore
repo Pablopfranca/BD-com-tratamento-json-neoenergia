@@ -1,8 +1,10 @@
-# Dados gerados (SQLite, CSV legado, PII)
-data/
+# Dados gerados (SQLite, CSV, histórico de ingestão, PII)
+data/*
+!data/README.md
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+ingestao_historico.json
 
 # Python / ambiente
 __pycache__/
@@ -14,3 +16,4 @@ venv/
 # Ambiente e segredos
 .env
 .env.*
+!.env.example
